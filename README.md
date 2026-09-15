@@ -34,10 +34,10 @@ Built for setups where:
   ✔ Event-based overrides
 - Wildcard matching for event names
 - Optional event_ts auto-generation
-- Debug logging (toggle via checkbox)
-- BigQuery insertAll with configurable options
+- Privacy-safe debug logging (field names / options only)
+- BigQuery insertAll via Promise API with configurable options
 - Explicit mapping for full control
-- JSON builder with automatic grouping & stringification
+- JSON builder with sparse grouping & native value types
 - Fully compatible with BigQuery JSON columns
 - TouchpointsOS-ready
 
@@ -49,12 +49,12 @@ Built for setups where:
 | 🔍 Problem | ✅ BigQuery Data Dispatcher Solution |
 |:------------|:-----------------|
 | Need explicit control over which fields map to which BigQuery columns | Flat Data configuration lets you define each field mapping explicitly |
-| Want to group related key/value pairs into JSON columns (e.g. `cd_id_values`, `device_context`) | JSON Field Groups automatically groups rows by column name and stringifies them |
+| Want to group related key/value pairs into JSON columns (e.g. `cd_id_values`, `device_context`) | JSON Field Groups build sparse JSON objects: empty keys omitted; fully empty columns omitted (SQL NULL) |
 | Need different JSON structures for different event types (e.g. `event_params` per event) | Event-based JSON Overrides with wildcard matching (e.g. `page_view*`, `form_submit*`) |
 | Complex Gallery tag setup for simple use cases | Lightweight template focused on explicit field mapping and JSON handling |
-| Hard to debug what's being sent to BigQuery | Built-in debug logging shows connection details, payloads, and row structures |
+| Hard to debug what's being sent to BigQuery | Built-in debug logging shows table, field names, and options — without logging values |
 | Need automatic timestamp generation | Optional `event_ts` or custom timestamp column using `getTimestampMillis()` |
-| Want to pass values as-is without aggressive type coercion | Values are passed mostly as provided; type normalization handled downstream in SQL |
+| Want to pass values as-is without type coercion | Flat values are passed unchanged; JSON values keep native types; BigQuery schema is the type authority |
 
 
 
@@ -91,11 +91,11 @@ Use the three configuration sections:
 #### 6. Configure Settings
 
 - **Enable Debug Logging**  
-  Check this during development to see payloads in the console
+  Check this during development to see table, field names, and options in the console (never field values)
 - **Ignore Unknown Values**  
-  If enabled, BigQuery will ignore fields not in the schema
+  Default off. If enabled, BigQuery ignores fields not in the schema. Keep off to fail visibly on unknown fields.
 - **Skip Invalid Rows**  
-  If enabled, invalid rows are skipped instead of failing the entire batch
+  Default off. If enabled, invalid rows may be skipped instead of failing the batch. With one row per tag fire, keep off so schema errors fail the insert.
 - **Add Timestamp**:  
   Enable to automatically add a timestamp column
 - **Timestamp Column Name**  
@@ -103,9 +103,9 @@ Use the three configuration sections:
 
 #### 7. Test and Deploy
 
-- Test in **Preview Mode** to verify payloads are correct
-- Check the Server GTM console for debug logs (if enabled)
-- Verify data appears in BigQuery with the expected structure
+- Test in **Preview Mode** to verify mappings and debug logs
+- Check the Server GTM console for privacy-safe debug / error logs
+- Verify data in BigQuery with a separate query if you need content confirmation
 - Deploy to production when ready
 
 ## Configuration Sections
@@ -118,27 +118,33 @@ Map scalar fields directly to BigQuery columns.
 **Structure**:
 - **BigQuery Field Name**: The target column name in BigQuery
 - **Field Value**: The value to write (can use GTM variables)
-- **Field Type**: Optional type hint (currently not used in code, reserved for future use)
 
 **Example:**
 
-| BigQuery Field Name | Field Value | Field Type |
-|---------------------|------------|------------|
-| `event_name` | `{{Event Name}}` | String |
-| `event_date` | `{{Date}}` | String |
-| `session_id` | `{{Session ID}}` | String |
-| `user_id` | `{{User ID}}` | String |
+| BigQuery Field Name | Field Value |
+|---------------------|------------|
+| `event_name` | `{{Event Name}}` |
+| `event_date` | `{{Date}}` |
+| `session_id` | `{{Session ID}}` |
+| `user_id` | `{{User ID}}` |
 
 
 **Behavior**:
-- Empty values (undefined, null, empty string) are ignored
-- Values are written 1:1 into the payload
-- Type information is kept for future extensions but not interpreted
+- Empty values (undefined, null, empty string) are ignored / omitted
+- Values are written **unchanged** into the payload (no casting, no type inference)
+- The **existing BigQuery table schema** is the type authority
+- BigQuery rejects incompatible values on insert
+- Legacy saved configs may still contain an unused `tableFlatType` value; it is ignored and no longer shown in the UI
+
+**Type expectations (examples)**:
+- `DATE` → deliver as `YYYY-MM-DD`
+- `INT64` → deliver as a compatible integer / canonical integer value
+- `JSON` columns → deliver a JSON literal compatible with the table schema
 
 ### JSON Field Groups Configuration
 
 **Purpose**:  
-Group multiple key/value pairs into a single JSON column.
+Group multiple key/value pairs into a single **sparse** BigQuery JSON column.
 
 **Structure**:
 - **BigQuery JSON Column**: The target JSON column name
@@ -153,22 +159,30 @@ Group multiple key/value pairs into a single JSON column.
 | `cd_id_values` | `phone_sha256` | `{{Phone SHA256}}` |
 | `device_context` | `os` | `{{Operating System}}` |
 | `device_context` | `browser` | `{{Browser}}` |
-| `geo` | `country` | `{{Country}}` |
-| `geo` | `city` | `{{City}}` |
+| `geo_context` | `country` | `{{Country}}` |
+| `geo_context` | `city` | `{{City}}` |
 
-**Result in BigQuery**:
+**Result in BigQuery** (column values are JSON literals / stringified objects):
 ```json
 {
   "cd_id_values": "{\"email_sha256\":\"abc123...\",\"phone_sha256\":\"def456...\"}",
-  "device_context": "{\"os\":\"iOS\",\"browser\":\"Safari\",\"device_type\":\"mobile\"}"
+  "device_context": "{\"os\":\"iOS\",\"browser\":\"Safari\"}"
 }
 ```
 
 **Behavior**:
 - All rows with the same `tableJsonName` are grouped into one JSON object
-- Values are converted to strings inside the object
-- The final object is stringified for BigQuery (compatible with JSON column types)
-- Empty values are ignored
+- Empty values (`undefined`, `null`, `''`, whitespace-only strings) are omitted as keys
+- `0` and `false` are kept as native JSON number / boolean
+- Literal strings `'0'`, `'false'`, `'null'`, `'undefined'` are kept as strings
+- Empty arrays `[]` and empty objects `{}` are kept
+- Native types are preserved (no blanket string coercion)
+- The object is written with `JSON.stringify()` only if at least one key remains
+- If a column has no remaining keys, it is **not written** by the JSON Field Group mapping. Without a pre-existing payload field, BigQuery therefore stores SQL `NULL` for that column on insert.
+- **With `useAllEventData` (advanced / code-level):** if the payload already contains that column from event data, a fully empty configured JSON group does **not** delete it — the pre-existing event value remains (intentional). Note: `useAllEventData` is supported in the template runtime and tests, but is **not** currently exposed as a checkbox in the template UI.
+- Cleanup is top-level only (no recursive nested sanitization)
+- Duplicate keys: last non-empty value wins; a later empty value does not clear an earlier valid value
+- If `JSON.stringify()` returns `undefined` (non-serializable value), the tag fails closed with `reason=serialization_failed` before insert (`invalid JSON mapping` log)
 
 ### Event-based JSON Overrides
 
@@ -178,7 +192,7 @@ Conditionally set or override JSON columns based on the event name.
 **Structure**:
 - **Event Name Pattern**: Pattern to match against `event_name` (supports wildcards)
 - **BigQuery JSON Column**: The target JSON column to set/override
-- **JSON Value**: The JSON string or variable to use
+- **JSON Value**: A native object or a JSON object string / variable
 
 **Wildcard Patterns**:
 - `foo` → Exact match
@@ -197,23 +211,29 @@ Conditionally set or override JSON columns based on the event name.
 
 **Behavior**:
 - Matching is done against the final `payload.event_name` (after Flat Data transformations)
-- If multiple patterns match, the last matching row wins
-- Values are expected to be JSON strings or pre-built JSON-compatible values
-- Empty values are ignored
+- JSON Objects build the base value first; matching overrides run afterwards
+- A non-empty cleaned override **replaces** the full base value for that column
+- After top-level sanitization, if no keys remain, the override is a **no-op** (does not delete a valid base value)
+- Accepts native objects or JSON object strings (`JSON.parse`)
+- Invalid JSON, a non-object result, or a non-serializable object fails closed before `BigQuery.insert()`:
+  - logs `event_pattern`, `column`, and `reason` only (never the override text or payload)
+  - `reason` may be `invalid_json`, `not_an_object`, or `serialization_failed`
+  - calls `gtmOnFailure()` once
+- If multiple patterns match, the last successful non-empty override wins
 
 ## Settings
 
 | Setting | Description | Default |
 |:---------|:-------------|:---------|
-| **Enable Debug Logging** | Logs connection details, payloads, and row structures to the Server GTM console | `false` |
+| **Enable Debug Logging** | Logs table, field names, field count, insert options, and success/failure — never field values or full rows | `false` |
 | **Ignore Unknown Values** | If enabled, BigQuery ignores fields not in the table schema | `false` |
-| **Skip Invalid Rows** | If enabled, invalid rows are skipped instead of failing the batch | `false` |
+| **Skip Invalid Rows** | If enabled, invalid rows may be skipped instead of failing the batch. Keep off for single-row tags so schema errors fail visibly | `false` |
 | **Add Timestamp** | Automatically add a timestamp column using `getTimestampMillis()` | `false` |
 | **Timestamp Column Name** | The name of the BigQuery column for the timestamp (e.g. `event_ts`) | (required if Add Timestamp is enabled) |
 
 ## Typical Usage: TouchpointsOS
 
-For TouchpointsOS-style setups, send normalized event rows to `tp_events_raw`:
+For TouchpointsOS-style setups, send normalized event rows to `tpos_source_web_events_raw`:
 
 **Required Fields (Flat Data)**:
 - `event_id` → Unique event identifier
@@ -226,7 +246,7 @@ For TouchpointsOS-style setups, send normalized event rows to `tp_events_raw`:
 - `cd_id_values` → Customer ID values (email_sha256, phone_sha256, etc.)
 - `cs_id_values` → Client ID values (client_id, cuic, etc.)
 - `device_context` → Device information (os, browser, device_type)
-- `geo` → Geographic data (country, city, region)
+- `geo_context` → Geographic data (country, city, region)
 - `traffic_type` → Traffic source information
 - `event_params` → Base event parameters
 
@@ -254,22 +274,23 @@ The event-based JSON overrides support simple wildcard patterns:
 
 ## Debug Logging
 
-When **Enable Debug Logging** is checked, the template logs:
+When **Enable Debug Logging** is checked, the template logs privacy-safe diagnostics only:
 
-- **BigQuery connection**: Table reference (project, dataset, table)
-- **BigQuery rows**: The complete payload structure being sent
+- Target table (`project.dataset.table`)
+- Field names and field count
+- Insert options (`ignoreUnknownValues`, `skipInvalidRows`)
+- Success or failure outcome
 
 **Example Console Output**:
 ```
-BigQuery Data Dispatcher - BigQuery connection: {"projectId":"my-project","datasetId":"analytics","tableId":"events"}
-BigQuery Data Dispatcher - BigQuery rows: [{"event_name":"page_view","event_date":"2025-01-15","session_id":"abc123","cd_id_values":"{\"email_sha256\":\"...\"}","event_ts":1705324800000}]
+BigQuery Data Dispatcher - insert request: {"table":"project.dataset.table","field_names":["event_id","event_ts","event_date"],"field_count":3,"options":{"ignoreUnknownValues":false,"skipInvalidRows":false}}
 ```
 
-**Use Cases**:
-- Verify field mappings during development
-- Inspect JSON structure before sending to BigQuery
-- Troubleshoot connection issues
-- Validate event name matching for overrides
+**Not logged**:
+- Full rows / payloads
+- Field values
+- BigQuery error `message` text (can embed rejected values)
+- Identifiers, URLs, consent IDs, or other potentially personal data from BigQuery error `row` objects
 
 ## Error Handling
 
@@ -277,21 +298,30 @@ The template handles errors gracefully:
 
 - **Missing tableId**: Logs error and calls `gtmOnFailure()`
 - **Invalid table ID format**: Logs error and calls `gtmOnFailure()`
-- **BigQuery insert errors**: Logs error details and calls `gtmOnFailure()`
+- **BigQuery insert errors**: Logs a sanitized error summary and calls `gtmOnFailure()`
 - **Empty values**: Ignored (not written to payload)
-- **Missing fields**: Handled by BigQuery based on `ignoreUnknownValues` setting
+- **Missing / unknown fields**: Handled by BigQuery based on `ignoreUnknownValues` (default: reject)
+- **Invalid event JSON override / non-serializable JSON mapping**: Logs pattern/column/reason (or column/reason) and calls `gtmOnFailure()` before insert
+- **No automatic retries** on failed inserts (avoids duplicates without idempotency)
 
-**Error Logging**:
-- All errors are logged to the Server GTM console
-- BigQuery insert errors include full error details
-- Debug logging provides additional context when enabled
+**Insert failure log example**:
+```
+BigQuery Data Dispatcher: insert failed; table=project.dataset.table; errors=[{"error_index":0,"detail_index":0,"reason":"invalid","location":"event_ts"}]
+```
+
+BigQuery `message` text is intentionally omitted from logs because it can embed rejected field values. `reason` plus `location` is usually enough to diagnose schema mismatches.
+
+**Promise semantics**:
+- A resolved Promise confirms the insert API call succeeded
+- It does **not** return a row ID or the stored row
+- Verifying actual persistence / content requires a separate BigQuery query and is not part of this tag
 
 ## Requirements
 
 - **Server GTM Container**: This template runs in Server GTM only
-- **BigQuery Table**: The target table must exist with a compatible schema
+- **BigQuery Table**: The target table must **already exist** with a compatible schema (this tag does not create or alter tables)
 - **BigQuery Permissions**: Write access must be configured in template permissions
-- **Event Data Access** (optional): Required only if using `getAllEventData` initialization
+- **Event Data Access** (optional): Required only if `useAllEventData` / `getAllEventData` initialization is enabled (runtime-supported; not currently a template UI checkbox)
 
 ## License
 
@@ -302,3 +332,4 @@ MIT – see [LICENSE](./LICENSE)
 / MEDIAFAKTUR – Marketing Performance Precision, [https://mediafaktur.marketing](https://mediafaktur.marketing)  
 Florian Pankarter, [fp@mediafaktur.marketing](mailto:fp@mediafaktur.marketing)
 
+**Repository:** [github.com/mediafaktur/gtm-bigquery-data-dispatcher](https://github.com/mediafaktur/gtm-bigquery-data-dispatcher)

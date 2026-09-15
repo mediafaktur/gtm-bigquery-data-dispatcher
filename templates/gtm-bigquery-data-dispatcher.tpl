@@ -1,4 +1,4 @@
-﻿___INFO___
+___INFO___
 
 {
   "type": "TAG",
@@ -26,7 +26,7 @@ ___TEMPLATE_PARAMETERS___
     "name": "tableId",
     "displayName": "BigQuery Table ID",
     "simpleValueType": true,
-    "help": "The target BigQuery table in the format \u003cb\u003e\"project-id.dataset_id.table_name\"\u003c/b\u003e. The table must exist and the schema must match the fields you map in this tag.",
+    "help": "The target BigQuery table in the format \u003cb\u003e\"project-id.dataset_id.table_name\"\u003c/b\u003e. The table must already exist with a schema compatible with the fields you map. This tag does not create or alter tables. BigQuery rejects incompatible values on insert.",
     "notSetText": "Required field"
   },
   {
@@ -38,7 +38,7 @@ ___TEMPLATE_PARAMETERS___
       {
         "type": "SIMPLE_TABLE",
         "name": "tableFlat",
-        "displayName": "Define one row per BigQuery column. Each entry sets or overrides a single scalar value in the outgoing BigQuery payload.",
+        "displayName": "Define one row per BigQuery column. Each entry sets or overrides a single scalar value in the outgoing BigQuery payload. Values are passed through unchanged; the BigQuery table schema is the type authority.",
         "simpleTableColumns": [
           {
             "defaultValue": "",
@@ -52,42 +52,9 @@ ___TEMPLATE_PARAMETERS___
             "name": "tableFlatValue",
             "type": "TEXT",
             "macrosInSelect": true
-          },
-          {
-            "defaultValue": "table_flat_type_string",
-            "displayName": "Field Type (optional)",
-            "name": "tableFlatType",
-            "type": "SELECT",
-            "selectItems": [
-              {
-                "value": "table_flat_type_string",
-                "displayValue": "String"
-              },
-              {
-                "value": "table_flat_type_bool",
-                "displayValue": "Boolean"
-              },
-              {
-                "value": "table_flat_type_int",
-                "displayValue": "Integer"
-              },
-              {
-                "value": "table_flat_type_float",
-                "displayValue": "Float"
-              },
-              {
-                "value": "table_flat_type_timestamp",
-                "displayValue": "Timestamp"
-              },
-              {
-                "value": "table_flat_type_json",
-                "displayValue": "JSON Object"
-              }
-            ],
-            "macrosInSelect": false
           }
         ],
-        "help": ""
+        "help": "Supply values in a form compatible with the target column type (e.g. DATE as YYYY-MM-DD, INT64 as an integer). Empty optional values are omitted."
       }
     ]
   },
@@ -170,20 +137,21 @@ ___TEMPLATE_PARAMETERS___
         "name": "debugLogging",
         "checkboxText": "Enable Debug Logging",
         "simpleValueType": true,
-        "help": "Logs diagnostic information (connection details, payload, row structure) to the Server GTM console. Helpful for testing or troubleshooting."
+        "help": "Logs privacy-safe diagnostics (table, field names, field count, insert options, success/failure). Never logs field values or full rows."
       },
       {
         "type": "CHECKBOX",
         "name": "ignoreUnknownValues",
         "checkboxText": "Ignore Unknown Values",
         "simpleValueType": true,
-        "help": "If enabled, BigQuery will ignore fields that do not exist in the table schema instead of rejecting the row."
+        "help": "Default: off. If enabled, BigQuery ignores fields that do not exist in the table schema instead of rejecting the row. Keep off when you want unknown fields to fail visibly."
       },
       {
         "type": "CHECKBOX",
         "name": "skipInvalidRows",
         "checkboxText": "Skip Invalid Rows",
-        "simpleValueType": true
+        "simpleValueType": true,
+        "help": "Default: off. If enabled, BigQuery may skip invalid rows instead of failing the batch. With a single row per tag fire, keep this off so schema errors fail the insert visibly."
       },
       {
         "type": "CHECKBOX",
@@ -214,72 +182,21 @@ ___TEMPLATE_PARAMETERS___
 ___SANDBOXED_JS_FOR_SERVER___
 
 /**
- * GTM Template: BigQuery Data Dispatcher (Server)
- * Lightweight BigQuery writer for flexible, event-driven data pipelines.
- * Designed for TouchpointsOS-style tracking setups with explicit field mapping.
+ * / MEDIAFAKTUR · ANALYTICS UTILITIES
+ * BigQuery Data Dispatcher · GTM Server Tag Template
  *
- * © COPYRIGHT
- * Florian Pankarter, / MEDIAFAKTUR - Marketing Performance Precision
+ * Sends structured event data from Server GTM to BigQuery with explicit
+ * flat mappings, sparse JSON columns, and event-based JSON overrides.
+ *
+ * Flat values pass through unchanged. JSON columns omit empty keys and
+ * fully empty objects. Native JSON value types are preserved.
+ *
+ * Created and maintained by Florian Pankarter
  * https://mediafaktur.marketing
- * Contact: fp@mediafaktur.marketing
- * License: MIT
- * GitHub: https://github.com/mediafaktur/gtm-bigquery-data-dispatcher  // (placeholder)
+ * https://github.com/mediafaktur/gtm-bigquery-data-dispatcher
  *
- * DESCRIPTION
- * This Server GTM template sends event data from Server GTM to a BigQuery table.
- * It is optimized for setups where the BigQuery schema is owned and controlled
- * by the implementer (e.g. TouchpointsOS), and where each field mapping is
- * explicitly defined in the tag configuration.
- *
- * The template supports three layers of configuration:
- * 1) Flat Data:
- *    - Map individual fields (e.g. event_name, session_id, consent fields)
- *      directly to BigQuery columns.
- * 2) JSON Objects:
- *    - Group multiple key/value pairs into one JSON column (e.g. cd_id_values,
- *      cs_id_values, device_context, geo, traffic_type, event_params).
- *    - Values are written as JSON strings, compatible with BigQuery JSON
- *      column types (stringified JSON literals).
- * 3) Event-based JSON Overrides:
- *    - Conditional JSON mapping based on event_name (with wildcard support).
- *    - Ideal for event_params / event_params_ecommerce logic per event type
- *      (e.g. form_submit*, purchase, page_view*).
- *
- * FEATURES
- * - Writes to a single BigQuery table via insertAll.
- * - Optional initialization from full event data (getAllEventData), similar
- *   to the official Gallery BigQuery tag.
- * - Flat column mapping for simple scalar fields (string, int, etc.).
- * - JSON column builder for one-level JSON objects grouped by column name.
- * - Event-based JSON overrides with wildcard matching:
- *   • "foo"      → exact match
- *   • "foo*"     → prefix match
- *   • "*bar"     → suffix match
- *   • "*mid*"    → substring match
- * - Optional automatic event timestamp column using getTimestampMillis().
- * - Debug logging to the Server GTM console (controlled via checkbox).
- *
- * REQUIREMENTS
- * - BigQuery table must exist with a schema compatible with the mapped fields.
- * - BigQuery permissions for insertAll must be configured in the template
- *   permissions tab (project/dataset/table, write access).
- * - If getAllEventData is used, "Ereignisdaten lesen" must be allowed in
- *   the template permissions (all or matching key patterns).
- *
- * TYPICAL USAGE
- * - TouchpointsOS: send normalized event rows to tp_events_raw with:
- *   • REQUIRED fields via Flat Data (event_id, event_ts, event_date,
- *     event_name, session_id)
- *   • JSON fields via JSON Objects (cd_id_values, cs_id_values,
- *     device_context, geo, traffic_type, event_params, etc.)
- *   • Optional per-event event_params via Event-based JSON overrides.
- *
- * NOTES
- * - This template intentionally does NOT perform aggressive type casting.
- *   Values are passed to BigQuery mostly as provided. For TouchpointsOS
- *   pipelines, type normalization should be handled downstream in SQL.
- * - JSON columns are written as JSON strings (stringified objects), matching
- *   the behavior of the official BigQuery tag for JSON fields.
+ * Copyright (c) 2026 Florian Pankarter
+ * SPDX-License-Identifier: MIT
  */
 
 
@@ -290,6 +207,7 @@ ___SANDBOXED_JS_FOR_SERVER___
 const BigQuery = require('BigQuery');
 const logToConsole = require('logToConsole');
 const JSON = require('JSON');
+const getType = require('getType');
 const getTimestampMillis = require('getTimestampMillis');
 const getAllEventData = require('getAllEventData');
 
@@ -324,14 +242,90 @@ function parseTableId(tableId) {
 }
 
 /**
+ * Format a table reference object as "project.dataset.table".
+ */
+function formatTableRef(tableRef) {
+  if (!tableRef) {
+    return '';
+  }
+  return tableRef.projectId + '.' + tableRef.datasetId + '.' + tableRef.tableId;
+}
+
+/**
+ * Collect payload field names without exposing values.
+ * Names are sorted for stable debug output and tests.
+ */
+function getFieldNames(payload) {
+  var names = [];
+  if (!payload) {
+    return names;
+  }
+  for (var key in payload) {
+    names.push(key);
+  }
+  return names.sort();
+}
+
+/**
+ * Shared empty-value check for JSON mappings (top-level only).
+ *
+ * Empty: undefined, null, '', whitespace-only strings.
+ * Not empty: 0, false, '0', 'false', 'null', 'undefined', [], {}.
+ */
+function isEmptyMappedValue(value) {
+  if (value === undefined || value === null) {
+    return true;
+  }
+
+  if (typeof value === 'string' && value.trim() === '') {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Keep only top-level keys whose values are not empty.
+ * Does not recurse into nested objects or arrays.
+ */
+function sanitizeTopLevelObject(obj) {
+  var cleaned = {};
+  if (!obj || getType(obj) !== 'object') {
+    return cleaned;
+  }
+
+  for (var key in obj) {
+    var val = obj[key];
+    if (isEmptyMappedValue(val)) {
+      continue;
+    }
+    cleaned[key] = val;
+  }
+
+  return cleaned;
+}
+
+/**
+ * True if the object has at least one own enumerable key.
+ */
+function objectHasKeys(obj) {
+  if (!obj) {
+    return false;
+  }
+  for (var key in obj) {
+    return true;
+  }
+  return false;
+}
+/**
  * Apply flat column mappings to the payload.
  *
  * EXPECTED STRUCTURE (data.tableFlat):
  * [
  *   {
  *     tableFlatName:  'event_date',
- *     tableFlatValue: '2025-11-14',
- *     tableFlatType:  'table_flat_type_string' // currently not used in code
+ *     tableFlatValue: '2025-11-14'
+ *     // Legacy configs may still contain tableFlatType; it is ignored.
  *   },
  *   ...
  * ]
@@ -339,13 +333,12 @@ function parseTableId(tableId) {
  * BEHAVIOR
  * - If tableFlatName is missing, the row is skipped.
  * - Empty values (undefined, null, empty string) are ignored.
- * - Values are written 1:1 into the payload:
+ * - Values are written 1:1 into the payload (no casting):
  *   payload[tableFlatName] = tableFlatValue
  *
  * NOTE
- * - Type information (tableFlatType) is kept for future extensions but is
- *   not interpreted in this version. Downstream type handling is expected
- *   in BigQuery (e.g. via SQL casting).
+ * - The BigQuery table schema is the type authority. Incompatible values are
+ *   rejected by BigQuery on insert.
  */
 function applyFlatColumns(payload, flatRows) {
   if (!flatRows || !flatRows.length) {
@@ -370,7 +363,7 @@ function applyFlatColumns(payload, flatRows) {
 }
 
 /**
- * Apply JSON column mappings to the payload.
+ * Apply sparse JSON column mappings to the payload.
  *
  * EXPECTED STRUCTURE (data.tableJson):
  * [
@@ -379,29 +372,24 @@ function applyFlatColumns(payload, flatRows) {
  *     tableJsonKey:   'email_sha256',
  *     tableJsonValue: '...'
  *   },
- *   {
- *     tableJsonName:  'cs_id_values',
- *     tableJsonKey:   'client_id',
- *     tableJsonValue: '1600467833.1763067364'
- *   },
  *   ...
  * ]
  *
- * GROUPING LOGIC
- * - All rows with the same tableJsonName are grouped into one JSON object:
- *   grouped[tableJsonName][tableJsonKey] = tableJsonValueAsString
+ * BEHAVIOR
+ * - Empty values are skipped (shared isEmptyMappedValue).
+ * - Target objects are created only when the first non-empty value arrives.
+ * - Native value types are preserved (no string coercion).
+ * - Last non-empty duplicate key wins; a later empty value does not clear it.
+ * - Columns with no remaining keys are not written into the payload.
+ * - With useAllEventData, an existing same-named event field is therefore left
+ *   unchanged when the configured group sanitizes to empty (intentional).
+ * - JSON.stringify failures fail closed (reason: serialization_failed).
  *
- * RESULT IN PAYLOAD
- *  payload.cd_id_values = "{\"email_sha256\":\"...\"}"
- *  payload.cs_id_values = "{\"client_id\":\"1600...\",\"cuic\":\"...\"}"
- *
- * COMPATIBILITY
- * - This matches the behavior of the official BigQuery tag for JSON fields:
- *   JSON columns in BigQuery receive a stringified JSON literal.
+ * Returns { ok, column, reason }.
  */
 function applyJsonColumns(payload, jsonRows) {
   if (!jsonRows || !jsonRows.length) {
-    return;
+    return { ok: true };
   }
 
   var grouped = {};
@@ -416,8 +404,7 @@ function applyJsonColumns(payload, jsonRows) {
     var key = row.tableJsonKey;
     var val = row.tableJsonValue;
 
-    // Ignore empty values
-    if (val === undefined || val === null || val === '') {
+    if (isEmptyMappedValue(val)) {
       continue;
     }
 
@@ -425,53 +412,96 @@ function applyJsonColumns(payload, jsonRows) {
       grouped[colName] = {};
     }
 
-    // Keep values as strings inside the object
-    grouped[colName][key] = '' + val;
+    grouped[colName][key] = val;
   }
 
-  // Write grouped objects as JSON strings into the payload
   for (var col in grouped) {
-    payload[col] = JSON.stringify(grouped[col]);
+    if (!objectHasKeys(grouped[col])) {
+      continue;
+    }
+
+    var encoded = stringifyJsonObject(grouped[col]);
+    if (!encoded.ok) {
+      return {
+        ok: false,
+        column: col,
+        reason: encoded.reason || 'serialization_failed'
+      };
+    }
+
+    payload[col] = encoded.json;
   }
+
+  return { ok: true };
+}
+
+/**
+ * Stringify a JSON column object. sGTM JSON.stringify may return undefined
+ * for non-serializable values (e.g. cyclic structures).
+ */
+function stringifyJsonObject(obj) {
+  var json = JSON.stringify(obj);
+  if (json === undefined) {
+    return { ok: false, reason: 'serialization_failed' };
+  }
+  return { ok: true, json: json };
+}
+
+/**
+ * Normalize an event JSON override value into a cleaned top-level object.
+ *
+ * Accepts a native object or a JSON object string.
+ * Returns { ok, hasKeys, object, reason }.
+ */
+function normalizeEventJsonOverrideValue(value) {
+  var type = getType(value);
+  var obj;
+
+  if (type === 'string') {
+    var parsed = JSON.parse(value);
+    if (parsed === undefined) {
+      return { ok: false, hasKeys: false, reason: 'invalid_json' };
+    }
+    if (getType(parsed) !== 'object') {
+      return { ok: false, hasKeys: false, reason: 'not_an_object' };
+    }
+    obj = parsed;
+  } else if (type === 'object') {
+    obj = value;
+  } else {
+    return { ok: false, hasKeys: false, reason: 'not_an_object' };
+  }
+
+  var cleaned = sanitizeTopLevelObject(obj);
+  return {
+    ok: true,
+    hasKeys: objectHasKeys(cleaned),
+    object: cleaned
+  };
 }
 
 /**
  * Apply event-based JSON overrides.
  *
  * PURPOSE
- * - Allows conditional JSON assignment based on event_name.
- * - Typical use case: set event_params or event_params_ecommerce
- *   depending on the current event_name.
+ * - Conditionally replace a JSON column based on event_name.
+ * - Non-empty cleaned overrides replace the full base value for that column.
+ * - Overrides that sanitize to zero keys are a no-op (never delete a base value).
+ * - Invalid JSON / non-object / non-serializable overrides fail closed.
  *
- * EXPECTED STRUCTURE (data.tableEventJson):
- * [
- *   {
- *     eventJsonEventName:  'page_view*',           // pattern
- *     eventJsonColumnName: 'event_params',         // BigQuery JSON column
- *     eventJsonValue:      '{"test":"dummy data"}' // JSON string or variable
- *   },
- *   {
- *     eventJsonEventName:  'form_submit*',
- *     eventJsonColumnName: 'event_params',
- *     eventJsonValue:      '{"form_type":"lead"}'
- *   },
- *   ...
- * ]
- *
- * MATCHING SOURCE
- * - Uses the final payload.event_name (the value that is written to BigQuery).
- * - If event_name is transformed in Flat Data (e.g. suffix, prefix, mapping),
- *   the overrides respect that transformed name.
+ * Returns { ok, applied, reason, event_pattern, column }.
  */
 function applyEventJsonOverrides(payload, eventRows) {
   if (!eventRows || !eventRows.length) {
-    return;
+    return { ok: true, applied: false };
   }
 
   var currentEventName = payload.event_name;
   if (!currentEventName) {
-    return;
+    return { ok: true, applied: false };
   }
+
+  var anyApplied = false;
 
   for (var i = 0; i < eventRows.length; i++) {
     var row = eventRows[i];
@@ -483,23 +513,76 @@ function applyEventJsonOverrides(payload, eventRows) {
     var columnName = row.eventJsonColumnName;
     var value = row.eventJsonValue;
 
-    // Basic validation
     if (!matchName || !columnName) {
       continue;
     }
-    if (value === undefined || value === null || value === '') {
+    if (isEmptyMappedValue(value)) {
       continue;
     }
 
-    // Wildcard-based matching (exact / prefix / suffix / substring)
     if (!matchesEventName(matchName, currentEventName)) {
       continue;
     }
 
-    // Match → set or override the target column
-    // value is expected to be a JSON string or a pre-built JSON-compatible value.
-    payload[columnName] = value;
+    var normalized = normalizeEventJsonOverrideValue(value);
+    if (!normalized.ok) {
+      return {
+        ok: false,
+        applied: false,
+        reason: normalized.reason || 'invalid_json',
+        event_pattern: matchName,
+        column: columnName
+      };
+    }
+
+    if (!normalized.hasKeys) {
+      continue;
+    }
+
+    var encoded = stringifyJsonObject(normalized.object);
+    if (!encoded.ok) {
+      return {
+        ok: false,
+        applied: false,
+        reason: encoded.reason || 'serialization_failed',
+        event_pattern: matchName,
+        column: columnName
+      };
+    }
+
+    payload[columnName] = encoded.json;
+    anyApplied = true;
   }
+
+  return { ok: true, applied: anyApplied };
+}
+
+/**
+ * Privacy-safe log for JSON build failures (no values / payloads).
+ * Used for invalid overrides and non-serializable JSON mappings.
+ */
+function logInvalidJsonOverride(result) {
+  var message = 'BigQuery Data Dispatcher: invalid JSON override';
+  if (result && result.event_pattern) {
+    message += '; event_pattern=' + result.event_pattern;
+  }
+  if (result && result.column) {
+    message += '; column=' + result.column;
+  }
+  message += '; reason=' + ((result && result.reason) || 'unknown');
+  logToConsole(message);
+}
+
+/**
+ * Privacy-safe log for JSON Field Group build failures.
+ */
+function logInvalidJsonMapping(result) {
+  logToConsole(
+    'BigQuery Data Dispatcher: invalid JSON mapping; column=' +
+    ((result && result.column) || '') +
+    '; reason=' +
+    ((result && result.reason) || 'unknown')
+  );
 }
 
 /**
@@ -581,8 +664,8 @@ function matchesEventName(pattern, eventName) {
  * Debug logging controlled via a checkbox in the template.
  *
  * WHEN ENABLED
- * - Writes labeled JSON-stringified values to the Server GTM console.
- * - Useful for inspecting connection info, constructed rows, and matching.
+ * - Writes labeled JSON-stringified diagnostics to the Server GTM console.
+ * - Callers must pass privacy-safe values only (no row/field values).
  */
 function debugLog(label, value, enabled) {
   if (!enabled) {
@@ -590,6 +673,98 @@ function debugLog(label, value, enabled) {
   }
   logToConsole(
     'BigQuery Data Dispatcher - ' + label + ': ' + JSON.stringify(value)
+  );
+}
+
+/**
+ * Build a privacy-safe insert request summary for debug logging.
+ */
+function buildInsertRequestLog(tableRef, payload, options) {
+  var fieldNames = getFieldNames(payload);
+  return {
+    table: formatTableRef(tableRef),
+    field_names: fieldNames,
+    field_count: fieldNames.length,
+    options: options
+  };
+}
+
+/**
+ * Sanitize BigQuery insert errors for logging.
+ *
+ * Includes: error_index, detail_index (when nested), reason, location.
+ * Never includes: BigQuery message text (may embed rejected values),
+ * row objects, field values, or full payloads.
+ * Processes every entry in err.errors, not only the first.
+ */
+function sanitizeInsertErrors(errors) {
+  var sanitized = [];
+
+  if (
+    !errors ||
+    typeof errors === 'string' ||
+    typeof errors.length !== 'number' ||
+    errors.length === 0
+  ) {
+    return [{ error_index: 0, reason: 'unknown' }];
+  }
+
+  for (var i = 0; i < errors.length; i++) {
+    var err = errors[i];
+
+    if (!err || typeof err !== 'object') {
+      sanitized.push({ error_index: i, reason: 'unknown' });
+      continue;
+    }
+
+    var nestedList = err.errors;
+
+    if (
+      nestedList &&
+      typeof nestedList.length === 'number' &&
+      nestedList.length > 0
+    ) {
+      for (var j = 0; j < nestedList.length; j++) {
+        var nested = nestedList[j];
+        var detail = {
+          error_index: i,
+          detail_index: j,
+          reason: err.reason || 'unknown'
+        };
+
+        if (nested && typeof nested === 'object') {
+          if (nested.reason) {
+            detail.reason = nested.reason;
+          }
+          if (nested.location) {
+            detail.location = nested.location;
+          }
+          // Intentionally omit nested.message: BigQuery may embed rejected values.
+        }
+
+        sanitized.push(detail);
+      }
+    } else {
+      sanitized.push({
+        error_index: i,
+        reason: err.reason || 'unknown'
+      });
+    }
+  }
+
+  return sanitized;
+}
+
+/**
+ * Log a privacy-safe insert failure summary once.
+ * Callers invoke gtmOnFailure() separately.
+ */
+function logInsertFailure(tableRef, errors) {
+  logToConsole(
+    'BigQuery Data Dispatcher: insert failed; table=' +
+    formatTableRef(tableRef) +
+    '; errors=' +
+    JSON.stringify(sanitizeInsertErrors(errors))
   );
 }
 
@@ -621,14 +796,24 @@ function debugLog(label, value, enabled) {
     payload = {};
   }
 
-  // 2) Flat columns (add or override scalar fields)
+  // 2) Flat columns (add or override scalar fields; no casting)
   applyFlatColumns(payload, data.tableFlat);
 
-  // 3) JSON columns (grouped and stringified for BigQuery JSON fields)
-  applyJsonColumns(payload, data.tableJson);
+  // 3) Sparse JSON columns (native types; omit fully empty configured groups)
+  var jsonResult = applyJsonColumns(payload, data.tableJson);
+  if (!jsonResult || !jsonResult.ok) {
+    logInvalidJsonMapping(jsonResult || { reason: 'unknown' });
+    data.gtmOnFailure();
+    return;
+  }
 
-  // 4) Optional event-based JSON overrides (e.g. event_params per event type)
-  applyEventJsonOverrides(payload, data.tableEventJson);
+  // 4) Event-based JSON overrides (fail closed on invalid override input)
+  var overrideResult = applyEventJsonOverrides(payload, data.tableEventJson);
+  if (!overrideResult || !overrideResult.ok) {
+    logInvalidJsonOverride(overrideResult || { reason: 'unknown' });
+    data.gtmOnFailure();
+    return;
+  }
 
   // 5) Optional timestamp column (e.g. event_ts)
   addTimestampIfNeeded(payload, data.addTimestamp, data.timestampColumnName);
@@ -640,18 +825,38 @@ function debugLog(label, value, enabled) {
     skipInvalidRows: data.skipInvalidRows === true
   };
 
-  debugLog('BigQuery connection', tableRef, data.debugLogging);
-  debugLog('BigQuery rows', rows, data.debugLogging);
+  debugLog(
+    'insert request',
+    buildInsertRequestLog(tableRef, payload, options),
+    data.debugLogging
+  );
 
-  // 6) Execute BigQuery insertAll
-  BigQuery.insert(
-    tableRef,
-    rows,
-    options,
-    data.gtmOnSuccess,
-    function (err) {
-      logToConsole('BigQuery insert error: ' + JSON.stringify(err));
-      data.gtmOnFailure();
+  // Ensure success/failure callbacks fire at most once.
+  var settled = false;
+  function onSuccess() {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    if (data.debugLogging) {
+      debugLog('insert success', { table: formatTableRef(tableRef) }, true);
+    }
+    data.gtmOnSuccess();
+  }
+  function onFailure() {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    data.gtmOnFailure();
+  }
+
+  // 6) Execute BigQuery insertAll via Promise API (no automatic retries)
+  BigQuery.insert(tableRef, rows, options).then(
+    onSuccess,
+    function (errors) {
+      logInsertFailure(tableRef, errors);
+      onFailure();
     }
   );
 })();
@@ -768,7 +973,648 @@ ___SERVER_PERMISSIONS___
 
 ___TESTS___
 
-scenarios: []
+scenarios:
+- name: Flat values are passed through unchanged to BigQuery insert
+  code: |
+    const Promise = require('Promise');
+    let capturedRows;
+    mock('BigQuery', {
+      insert: function(tableRef, rows, options) {
+        capturedRows = rows;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [
+        {tableFlatName: 'event_name', tableFlatValue: 'page_view'},
+        {tableFlatName: 'event_date', tableFlatValue: '2025-01-15'},
+        {tableFlatName: 'event_ts', tableFlatValue: 1705324800000}
+      ],
+      ignoreUnknownValues: false,
+      skipInvalidRows: false
+    });
+    assertThat(capturedRows[0].event_name).isEqualTo('page_view');
+    assertThat(capturedRows[0].event_date).isEqualTo('2025-01-15');
+    assertThat(capturedRows[0].event_ts).isEqualTo(1705324800000);
+    callLater(function() {
+      assertApi('gtmOnSuccess').wasCalled();
+    });
+- name: Legacy tableFlatType does not alter the payload
+  code: |
+    const Promise = require('Promise');
+    let capturedRows;
+    mock('BigQuery', {
+      insert: function(tableRef, rows, options) {
+        capturedRows = rows;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [
+        {
+          tableFlatName: 'event_date',
+          tableFlatValue: '2025-01-15',
+          tableFlatType: 'table_flat_type_int'
+        },
+        {
+          tableFlatName: 'amount',
+          tableFlatValue: '42',
+          tableFlatType: 'table_flat_type_float'
+        }
+      ]
+    });
+    assertThat(capturedRows[0].event_date).isEqualTo('2025-01-15');
+    assertThat(capturedRows[0].amount).isEqualTo('42');
+    assertThat(capturedRows[0].tableFlatType).isUndefined();
+- name: Promise success calls gtmOnSuccess exactly once
+  code: |
+    const Promise = require('Promise');
+    mock('BigQuery', {
+      insert: function() {
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'purchase'}]
+    });
+    callLater(function() {
+      assertApi('gtmOnSuccess').wasCalled();
+      assertApi('gtmOnFailure').wasNotCalled();
+    });
+- name: Promise rejection calls gtmOnFailure exactly once and never gtmOnSuccess
+  code: |
+    const Promise = require('Promise');
+    mock('BigQuery', {
+      insert: function() {
+        return Promise.create(function(resolve, reject) {
+          reject([{reason: 'invalid'}]);
+        });
+      }
+    });
+    mock('logToConsole', function() {});
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'purchase'}]
+    });
+    callLater(function() {
+      assertApi('gtmOnFailure').wasCalled();
+      assertApi('gtmOnSuccess').wasNotCalled();
+    });
+- name: Error logs include reason and location but never row or message
+  code: |
+    const Promise = require('Promise');
+    const logs = [];
+    mock('logToConsole', function(message) {
+      logs.push(message);
+    });
+    mock('BigQuery', {
+      insert: function() {
+        return Promise.create(function(resolve, reject) {
+          reject([{
+            errors: [
+              {
+                reason: 'invalid',
+                location: 'event_ts',
+                message: 'Field event_ts has wrong type: NOT_A_TIMESTAMP for user pii@example.com'
+              },
+              {
+                reason: 'invalid',
+                location: 'event_date',
+                message: 'Bad date value 99-99-99'
+              }
+            ],
+            row: {
+              event_ts: 'NOT_A_TIMESTAMP',
+              event_date: '99-99-99',
+              user_email: 'pii@example.com',
+              consent_id: 'consent-secret-123'
+            }
+          }]);
+        });
+      }
+    });
+    runCode({
+      tableId: 'my-project.analytics.events',
+      debugLogging: true,
+      tableFlat: [
+        {tableFlatName: 'event_ts', tableFlatValue: 'NOT_A_TIMESTAMP'},
+        {tableFlatName: 'user_email', tableFlatValue: 'pii@example.com'}
+      ]
+    });
+    callLater(function() {
+      assertApi('gtmOnFailure').wasCalled();
+      assertApi('gtmOnSuccess').wasNotCalled();
+      assertThat(logs.length).isEqualTo(1);
+      const joined = logs.join(' | ');
+      assertThat(joined.indexOf('my-project.analytics.events') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('invalid') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('"location":"event_ts"') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('"location":"event_date"') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('detail_index') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('error_index') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('NOT_A_TIMESTAMP') >= 0).isEqualTo(false);
+      assertThat(joined.indexOf('99-99-99') >= 0).isEqualTo(false);
+      assertThat(joined.indexOf('pii@example.com') >= 0).isEqualTo(false);
+      assertThat(joined.indexOf('consent-secret-123') >= 0).isEqualTo(false);
+      assertThat(joined.indexOf('"row"') >= 0).isEqualTo(false);
+      assertThat(joined.indexOf('"message"') >= 0).isEqualTo(false);
+      assertThat(joined.indexOf('Field event_ts has wrong type') >= 0).isEqualTo(false);
+    });
+- name: Debug logging includes field names but not field values
+  code: |
+    const Promise = require('Promise');
+    const logs = [];
+    mock('logToConsole', function(message) {
+      logs.push(message);
+    });
+    mock('BigQuery', {
+      insert: function() {
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      debugLogging: true,
+      tableFlat: [
+        {tableFlatName: 'event_id', tableFlatValue: 'evt-secret-999'},
+        {tableFlatName: 'event_name', tableFlatValue: 'page_view'},
+        {tableFlatName: 'session_id', tableFlatValue: 'sess-private-abc'}
+      ]
+    });
+    callLater(function() {
+      const joined = logs.join(' | ');
+      assertThat(joined.indexOf('insert request') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('event_id') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('event_name') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('session_id') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('field_names') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('field_count') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('evt-secret-999') >= 0).isEqualTo(false);
+      assertThat(joined.indexOf('sess-private-abc') >= 0).isEqualTo(false);
+      assertThat(joined.indexOf('page_view') >= 0).isEqualTo(false);
+    });
+- name: Invalid table ID does not call BigQuery insert
+  code: |
+    let insertCalled = false;
+    mock('BigQuery', {
+      insert: function() {
+        insertCalled = true;
+      }
+    });
+    mock('logToConsole', function() {});
+    runCode({
+      tableId: 'invalid-table-id',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'page_view'}]
+    });
+    assertThat(insertCalled).isEqualTo(false);
+    assertApi('gtmOnFailure').wasCalled();
+    assertApi('gtmOnSuccess').wasNotCalled();
+- name: Insert options ignoreUnknownValues and skipInvalidRows are forwarded
+  code: |
+    const Promise = require('Promise');
+    let capturedOptions;
+    mock('BigQuery', {
+      insert: function(tableRef, rows, options) {
+        capturedOptions = options;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      ignoreUnknownValues: true,
+      skipInvalidRows: true,
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'page_view'}]
+    });
+    assertThat(capturedOptions.ignoreUnknownValues).isEqualTo(true);
+    assertThat(capturedOptions.skipInvalidRows).isEqualTo(true);
+- name: Default insert options are false
+  code: |
+    const Promise = require('Promise');
+    let capturedOptions;
+    mock('BigQuery', {
+      insert: function(tableRef, rows, options) {
+        capturedOptions = options;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'page_view'}]
+    });
+    assertThat(capturedOptions.ignoreUnknownValues).isEqualTo(false);
+    assertThat(capturedOptions.skipInvalidRows).isEqualTo(false);
+- name: Empty optional flat values are omitted from the payload
+  code: |
+    const Promise = require('Promise');
+    let capturedRows;
+    mock('BigQuery', {
+      insert: function(tableRef, rows, options) {
+        capturedRows = rows;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [
+        {tableFlatName: 'event_name', tableFlatValue: 'page_view'},
+        {tableFlatName: 'user_id', tableFlatValue: ''},
+        {tableFlatName: 'session_id', tableFlatValue: 'abc'},
+        {tableFlatName: 'optional_flag', tableFlatValue: null}
+      ]
+    });
+    assertThat(capturedRows[0].event_name).isEqualTo('page_view');
+    assertThat(capturedRows[0].session_id).isEqualTo('abc');
+    assertThat(capturedRows[0].user_id).isUndefined();
+    assertThat(capturedRows[0].optional_flag).isUndefined();
+- name: Unknown error shapes fall back to a generic failure message
+  code: |
+    const Promise = require('Promise');
+    const logs = [];
+    mock('logToConsole', function(message) {
+      logs.push(message);
+    });
+    mock('BigQuery', {
+      insert: function() {
+        return Promise.create(function(resolve, reject) {
+          reject('unexpected-string-error');
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'page_view'}]
+    });
+    callLater(function() {
+      assertApi('gtmOnFailure').wasCalled();
+      assertApi('gtmOnSuccess').wasNotCalled();
+      const joined = logs.join(' | ');
+      assertThat(joined.indexOf('insert failed') >= 0).isEqualTo(true);
+      assertThat(joined.indexOf('unknown') >= 0).isEqualTo(true);
+    });
+- name: JSON objects omit empty values and preserve native types
+  code: |
+    const Promise = require('Promise');
+    const JSON = require('JSON');
+    const getType = require('getType');
+    let capturedRows;
+    mock('BigQuery', {
+      insert: function(tableRef, rows) {
+        capturedRows = rows;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'form_submit'}],
+      tableJson: [
+        {tableJsonName: 'event_params', tableJsonKey: 'missing_undef', tableJsonValue: undefined},
+        {tableJsonName: 'event_params', tableJsonKey: 'missing_null', tableJsonValue: null},
+        {tableJsonName: 'event_params', tableJsonKey: 'missing_empty', tableJsonValue: ''},
+        {tableJsonName: 'event_params', tableJsonKey: 'missing_ws', tableJsonValue: '   '},
+        {tableJsonName: 'event_params', tableJsonKey: 'form_type', tableJsonValue: 'application'},
+        {tableJsonName: 'event_params', tableJsonKey: 'step', tableJsonValue: 0},
+        {tableJsonName: 'event_params', tableJsonKey: 'valid', tableJsonValue: false},
+        {tableJsonName: 'event_params', tableJsonKey: 'zero_str', tableJsonValue: '0'},
+        {tableJsonName: 'event_params', tableJsonKey: 'false_str', tableJsonValue: 'false'},
+        {tableJsonName: 'event_params', tableJsonKey: 'null_str', tableJsonValue: 'null'},
+        {tableJsonName: 'event_params', tableJsonKey: 'undef_str', tableJsonValue: 'undefined'},
+        {tableJsonName: 'event_params', tableJsonKey: 'empty_arr', tableJsonValue: []},
+        {tableJsonName: 'event_params', tableJsonKey: 'empty_obj', tableJsonValue: {}},
+        {tableJsonName: 'event_params', tableJsonKey: 'product', tableJsonValue: '   '}
+      ]
+    });
+    const parsed = JSON.parse(capturedRows[0].event_params);
+    assertThat(parsed.form_type).isEqualTo('application');
+    assertThat(parsed.step).isEqualTo(0);
+    assertThat(parsed.valid).isEqualTo(false);
+    assertThat(parsed.zero_str).isEqualTo('0');
+    assertThat(parsed.false_str).isEqualTo('false');
+    assertThat(parsed.null_str).isEqualTo('null');
+    assertThat(parsed.undef_str).isEqualTo('undefined');
+    assertThat(getType(parsed.empty_arr)).isEqualTo('array');
+    assertThat(parsed.empty_arr.length).isEqualTo(0);
+    assertThat(getType(parsed.empty_obj)).isEqualTo('object');
+    assertThat(parsed.missing_undef).isUndefined();
+    assertThat(parsed.missing_null).isUndefined();
+    assertThat(parsed.missing_empty).isUndefined();
+    assertThat(parsed.missing_ws).isUndefined();
+    assertThat(parsed.product).isUndefined();
+- name: Fully empty JSON column is omitted from insert payload
+  code: |
+    const Promise = require('Promise');
+    let capturedRows;
+    mock('BigQuery', {
+      insert: function(tableRef, rows) {
+        capturedRows = rows;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'page_view'}],
+      tableJson: [
+        {tableJsonName: 'event_params', tableJsonKey: 'form_type', tableJsonValue: ''},
+        {tableJsonName: 'event_params', tableJsonKey: 'product', tableJsonValue: null},
+        {tableJsonName: 'event_params', tableJsonKey: 'step', tableJsonValue: undefined},
+        {tableJsonName: 'device_context', tableJsonKey: 'os', tableJsonValue: 'iOS'}
+      ]
+    });
+    assertThat(capturedRows[0].event_params).isUndefined();
+    assertThat(capturedRows[0].device_context).isEqualTo('{"os":"iOS"}');
+- name: Duplicate JSON keys keep last non empty value
+  code: |
+    const Promise = require('Promise');
+    const JSON = require('JSON');
+    let capturedRows;
+    mock('BigQuery', {
+      insert: function(tableRef, rows) {
+        capturedRows = rows;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'page_view'}],
+      tableJson: [
+        {tableJsonName: 'event_params', tableJsonKey: 'form_type', tableJsonValue: 'lead'},
+        {tableJsonName: 'event_params', tableJsonKey: 'form_type', tableJsonValue: 'application'},
+        {tableJsonName: 'event_params', tableJsonKey: 'form_type', tableJsonValue: ''},
+        {tableJsonName: 'event_params', tableJsonKey: 'step', tableJsonValue: 1},
+        {tableJsonName: 'event_params', tableJsonKey: 'step', tableJsonValue: null}
+      ]
+    });
+    const parsed = JSON.parse(capturedRows[0].event_params);
+    assertThat(parsed.form_type).isEqualTo('application');
+    assertThat(parsed.step).isEqualTo(1);
+- name: Event override cleans native object and keeps zero and false
+  code: |
+    const Promise = require('Promise');
+    const JSON = require('JSON');
+    let capturedRows;
+    mock('BigQuery', {
+      insert: function(tableRef, rows) {
+        capturedRows = rows;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'form_submit_lead'}],
+      tableEventJson: [
+        {
+          eventJsonEventName: 'form_submit*',
+          eventJsonColumnName: 'event_params',
+          eventJsonValue: {
+            form_type: 'application',
+            step: 0,
+            valid: false,
+            product: '   ',
+            empty: ''
+          }
+        }
+      ]
+    });
+    const parsed = JSON.parse(capturedRows[0].event_params);
+    assertThat(parsed.form_type).isEqualTo('application');
+    assertThat(parsed.step).isEqualTo(0);
+    assertThat(parsed.valid).isEqualTo(false);
+    assertThat(parsed.product).isUndefined();
+    assertThat(parsed.empty).isUndefined();
+- name: Event override parses JSON string and replaces base value
+  code: |
+    const Promise = require('Promise');
+    const JSON = require('JSON');
+    let capturedRows;
+    mock('BigQuery', {
+      insert: function(tableRef, rows) {
+        capturedRows = rows;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'page_view_home'}],
+      tableJson: [
+        {tableJsonName: 'event_params', tableJsonKey: 'base_key', tableJsonValue: 'base'}
+      ],
+      tableEventJson: [
+        {
+          eventJsonEventName: 'page_view*',
+          eventJsonColumnName: 'event_params',
+          eventJsonValue: '{"override_key":"override","drop":""}'
+        }
+      ]
+    });
+    const parsed = JSON.parse(capturedRows[0].event_params);
+    assertThat(parsed.override_key).isEqualTo('override');
+    assertThat(parsed.base_key).isUndefined();
+    assertThat(parsed.drop).isUndefined();
+- name: Empty event override is no op and keeps base JSON
+  code: |
+    const Promise = require('Promise');
+    const JSON = require('JSON');
+    let capturedRows;
+    mock('BigQuery', {
+      insert: function(tableRef, rows) {
+        capturedRows = rows;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'form_submit'}],
+      tableJson: [
+        {tableJsonName: 'event_params', tableJsonKey: 'base_key', tableJsonValue: 'keep_me'}
+      ],
+      tableEventJson: [
+        {
+          eventJsonEventName: 'form_submit*',
+          eventJsonColumnName: 'event_params',
+          eventJsonValue: '{"a":"","b":null}'
+        }
+      ]
+    });
+    const parsed = JSON.parse(capturedRows[0].event_params);
+    assertThat(parsed.base_key).isEqualTo('keep_me');
+- name: Invalid JSON override prevents insert and logs privacy safe error
+  code: |
+    const Promise = require('Promise');
+    const logs = [];
+    let insertCalled = false;
+    mock('logToConsole', function(message) {
+      logs.push(message);
+    });
+    mock('BigQuery', {
+      insert: function() {
+        insertCalled = true;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'form_submit'}],
+      tableEventJson: [
+        {
+          eventJsonEventName: 'form_submit*',
+          eventJsonColumnName: 'event_params',
+          eventJsonValue: '{"form_type":'
+        }
+      ]
+    });
+    assertThat(insertCalled).isEqualTo(false);
+    assertApi('gtmOnFailure').wasCalled();
+    assertApi('gtmOnSuccess').wasNotCalled();
+    const joined = logs.join(' | ');
+    assertThat(joined.indexOf('invalid JSON override') >= 0).isEqualTo(true);
+    assertThat(joined.indexOf('form_submit*') >= 0).isEqualTo(true);
+    assertThat(joined.indexOf('event_params') >= 0).isEqualTo(true);
+    assertThat(joined.indexOf('invalid_json') >= 0).isEqualTo(true);
+    assertThat(joined.indexOf('{"form_type":') >= 0).isEqualTo(false);
+- name: JSON primitive override prevents insert
+  code: |
+    let insertCalled = false;
+    mock('logToConsole', function() {});
+    mock('BigQuery', {
+      insert: function() {
+        insertCalled = true;
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'purchase'}],
+      tableEventJson: [
+        {
+          eventJsonEventName: 'purchase',
+          eventJsonColumnName: 'event_params',
+          eventJsonValue: '"just-a-string"'
+        }
+      ]
+    });
+    assertThat(insertCalled).isEqualTo(false);
+    assertApi('gtmOnFailure').wasCalled();
+    assertApi('gtmOnSuccess').wasNotCalled();
+- name: Empty JSON group with useAllEventData keeps existing event field
+  code: |
+    const Promise = require('Promise');
+    let capturedRows;
+    mock('getAllEventData', function() {
+      return {
+        event_name: 'page_view',
+        event_params: '{"from_event":true}'
+      };
+    });
+    mock('BigQuery', {
+      insert: function(tableRef, rows) {
+        capturedRows = rows;
+        return Promise.create(function(resolve) {
+          resolve();
+        });
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      useAllEventData: true,
+      tableJson: [
+        {tableJsonName: 'event_params', tableJsonKey: 'form_type', tableJsonValue: ''},
+        {tableJsonName: 'event_params', tableJsonKey: 'product', tableJsonValue: null},
+        {tableJsonName: 'event_params', tableJsonKey: 'step', tableJsonValue: undefined}
+      ]
+    });
+    assertThat(capturedRows[0].event_params).isEqualTo('{"from_event":true}');
+    callLater(function() {
+      assertApi('gtmOnSuccess').wasCalled();
+    });
+- name: Non serializable JSON mapping fails closed with serialization_failed
+  code: |
+    const logs = [];
+    let insertCalled = false;
+    const cyclic = {};
+    cyclic.self = cyclic;
+    mock('logToConsole', function(message) {
+      logs.push(message);
+    });
+    mock('BigQuery', {
+      insert: function() {
+        insertCalled = true;
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'page_view'}],
+      tableJson: [
+        {tableJsonName: 'event_params', tableJsonKey: 'bad', tableJsonValue: cyclic}
+      ]
+    });
+    assertThat(insertCalled).isEqualTo(false);
+    assertApi('gtmOnFailure').wasCalled();
+    assertApi('gtmOnSuccess').wasNotCalled();
+    const joined = logs.join(' | ');
+    assertThat(joined.indexOf('invalid JSON mapping') >= 0).isEqualTo(true);
+    assertThat(joined.indexOf('event_params') >= 0).isEqualTo(true);
+    assertThat(joined.indexOf('serialization_failed') >= 0).isEqualTo(true);
+- name: Non serializable event override fails closed with serialization_failed
+  code: |
+    const logs = [];
+    let insertCalled = false;
+    const cyclic = {};
+    cyclic.self = cyclic;
+    mock('logToConsole', function(message) {
+      logs.push(message);
+    });
+    mock('BigQuery', {
+      insert: function() {
+        insertCalled = true;
+      }
+    });
+    runCode({
+      tableId: 'project.dataset.table',
+      tableFlat: [{tableFlatName: 'event_name', tableFlatValue: 'form_submit'}],
+      tableEventJson: [
+        {
+          eventJsonEventName: 'form_submit*',
+          eventJsonColumnName: 'event_params',
+          eventJsonValue: { form_type: 'lead', bad: cyclic }
+        }
+      ]
+    });
+    assertThat(insertCalled).isEqualTo(false);
+    assertApi('gtmOnFailure').wasCalled();
+    assertApi('gtmOnSuccess').wasNotCalled();
+    const joined = logs.join(' | ');
+    assertThat(joined.indexOf('invalid JSON override') >= 0).isEqualTo(true);
+    assertThat(joined.indexOf('form_submit*') >= 0).isEqualTo(true);
+    assertThat(joined.indexOf('serialization_failed') >= 0).isEqualTo(true);
 
 
 ___NOTES___
